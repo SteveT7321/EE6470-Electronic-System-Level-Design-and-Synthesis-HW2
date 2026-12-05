@@ -1,2 +1,69 @@
-Introduction:
-本作業分為三個部分。第一部分使用 lab03 的 sobel-filter，改成 TLM 版本的 median and mean filter；第二部分直接在第一部分加入使用 quantum keeper，目的 在減少 simulation time；第三部分為 bus 版本，本次作業使用 lab04 的 sobel-filter simple bus 做修改，並加入 quantum keeprer，最後計算對 target module 的 read/write次數。
+# 2023 EE6470 HW2 — Median and Mean Filter with TLM 2.0
+
+| 目錄 | 內容 |
+|---|---|
+| `mmfilter_tlm` | Testbench（initiator）透過 TLM socket 直接連 filter（target），每筆交易後立刻 `wait(delay)` |
+| `mmfilter_qk` | 同上，但 initiator 加 **quantum keeper**（temporal decoupling），延遲先累積、超過 global quantum 才同步 |
+| `mmfilter_tlm_bus` | Testbench → **SimpleBus** → filter，filter 位於位址 `0x90000000`，並統計 filter 收到的讀寫次數 |
+
+三個目錄的 `Filter`、`Initiator`、`Testbench`、`main.cpp` 是同一份程式，差別只在 `CMakeLists.txt` 的編譯旗標：`QUANTUM_KEEPER`、`USE_BUS`。
+
+## 演算法
+
+與 HW1 相同：每個通道先做 3×3 median，再對 3×3 個 median 做加權平均（mask `[[1,1,1],[1,2,1],[1,1,1]]`／10），影像外補 0。一個輸出像素依賴 5×5 輸入視窗。Filter 內部沿用 HW1 的 data buffer：每列第一個像素收 25 個像素，其餘只收新的一行 5 個像素。
+
+> 修正說明：舊版的 mean filter 沒有作用（同一個 median 乘 9 個權重再除 10，結果等於 median），而且 bus 版的 `const int SOBEL_MM_BASE = 0x90000000` 超出 int 範圍成為負數，轉成 64 位址時被符號延伸，在 `unsigned long` 為 32 位元的平台上會因位址對不上而 assert 失敗。本版改用 `Addr`（64 位元無號）定義 memory map。
+
+## Filter 暫存器
+
+| Offset | 方向 | 內容 |
+|---|---|---|
+| `0x0` `MM_FILTER_R_ADDR` | write | 一個像素 `{R, G, B, flag}`；flag = 1 表示新的 5×5 視窗開始（接著共 25 個像素），flag = 0 表示新的一行（共 5 個像素） |
+| `0x4` `MM_FILTER_RESULT_ADDR` | read | 一個結果像素 `{R, G, B, 0}` |
+| `0x8` `MM_FILTER_CHECK_ADDR` | read | 目前可讀的結果數 |
+
+Testbench 送完一個視窗後輪詢 `CHECK`，有結果才讀 `RESULT`。在 quantum keeper 版本中，輪詢到「尚未完成」時會呼叫 `sync()`，讓 filter 追上時間。Filter 每次暫存器存取加 1 個 cycle 的延遲，每次運算等 10 個 cycle。
+
+## 執行
+
+```
+$ cd mmfilter_tlm           # 或 mmfilter_qk、mmfilter_tlm_bus
+$ mkdir build && cd build
+$ cmake .. && make
+$ make run                  # house_noise_out.bmp、cameraman_noise_out.bmp
+$ make check                # 和 ../golden 比對
+$ ./mmfilter ../house_noise.bmp out.bmp 1000   # (qk/bus) 第三個參數 = global quantum (ns)，預設 100000
+```
+
+## 驗證
+
+三個版本、兩張圖（512×512）的輸出都與 `reference/mm_reference.py` 的參考結果逐位元相同。
+
+## 結果
+
+時脈週期 1 ns，house_noise.bmp，global quantum 100 µs。實跑環境：SystemC 2.3.4、Windows 10、MinGW-w64 GCC 16，`-O2`。Wall-clock 是 3 次中的代表值，不同機器會不同。
+
+| 版本 | Simulated time | Wall-clock | Filter 讀交易 | Filter 寫交易 |
+|---|---|---|---|---|
+| `mmfilter_tlm` | 4,466,688 ns | ≈ 1.12 s | 1,835,008 | 1,320,960 |
+| `mmfilter_qk` | 2,892,900 ns | ≈ 0.29 s | 1,048,114 | 1,320,960 |
+| `mmfilter_tlm_bus`（含 quantum keeper） | 6,584,316 ns | ≈ 0.25 s | 786,431 | 1,320,960 |
+
+寫交易數 = 512 × (25 + 511 × 5) = 1,320,960，三個版本相同。讀交易數 = 每個像素 1 次讀結果加上數次輪詢，輪詢次數隨時序模型而變。
+
+### Global quantum 掃描（`mmfilter_qk`）
+
+| Quantum | Simulated time | Wall-clock | Filter 讀交易 |
+|---|---|---|---|
+| 10 ns | 3,287,036 ns | ≈ 0.38 s | 1,245,182 |
+| 100 ns | 2,924,080 ns | ≈ 0.30 s | 1,063,704 |
+| 1 µs | 2,897,588 ns | ≈ 0.30 s | 1,050,458 |
+| 10 µs | 2,893,666 ns | ≈ 0.30 s | 1,048,497 |
+| 100 µs | 2,892,900 ns | ≈ 0.29 s | 1,048,114 |
+| 1 ms | 2,892,802 ns | ≈ 0.30 s | 1,048,065 |
+
+## 分析
+
+- **Quantum keeper 讓模擬快約 3.8 倍**（1.12 s → 0.29 s）：沒有 temporal decoupling 時，每筆交易都要 `wait()` 一次，造成一次 context switch；加了以後 initiator 可以先往前跑，直到 quantum 用完或必須等待 filter 才同步。
+- **代價是時序精確度**：initiator 先跑、filter 晚一點才追上，兩者交錯的方式改變了，所以 simulated time（4.47 ms → 2.89 ms）和輪詢次數都不同。Quantum 越大越偏離原本的時序；在這個設計中，quantum 超過約 1 µs 後速度就不再提升，因為大部分同步都是輪詢「尚未完成」時主動 `sync()`，而不是 quantum 用完。
+- **Bus 版本**：SimpleBus 對每筆 4-byte 交易加 2 個 cycle 的 interconnect 延遲，所以 simulated time 最長；但模擬速度仍受惠於 quantum keeper。讀寫次數由 filter 的 `counter_read`、`counter_write` 統計。

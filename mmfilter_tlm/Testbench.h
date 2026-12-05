@@ -18,19 +18,16 @@ public:
 
   Testbench(sc_module_name n);
   ~Testbench() = default;
-  
 
   int read_bmp(string infile_name);
   int write_bmp(string outfile_name);
 
+  // Base address of the filter (0 for point-to-point, bus address otherwise)
+  void set_base_addr(sc_dt::uint64 addr) { base_addr = addr; }
+
   unsigned int get_width() { return width; }
-
   unsigned int get_height() { return height; }
-
-  unsigned int get_width_bytes() { return width_bytes; }
-
   unsigned int get_bytes_per_pixel() { return bytes_per_pixel; }
-
   unsigned char *get_source_image() { return source_bitmap; }
   unsigned char *get_target_image() { return target_bitmap; }
 
@@ -44,7 +41,8 @@ private:
   unsigned short bytes_per_pixel;
   unsigned char *source_bitmap;
   unsigned char *target_bitmap;
+  sc_dt::uint64 base_addr;
 
-  void do_sobel();
+  void do_filter();
 };
 #endif

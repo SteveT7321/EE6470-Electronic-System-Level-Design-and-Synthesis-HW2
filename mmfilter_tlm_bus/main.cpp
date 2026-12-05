@@ -1,42 +1,49 @@
+#include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 using namespace std;
 
-// Wall Clock Time Measurement
-#include <sys/time.h>
-
-#include "SimpleBus.h"
 #include "Filter.h"
 #include "Testbench.h"
+#ifdef USE_BUS
+#include "MemoryMap.h"
+#include "SimpleBus.h"
+#endif
 
-// TIMEVAL STRUCT IS Defined ctime
-// use start_time and end_time variables to capture
-// start of simulation and end of simulation
-struct timeval start_time, end_time;
-
-// int main(int argc, char *argv[])
 int sc_main(int argc, char **argv) {
   if ((argc < 3) || (argc > 4)) {
-    cout << "No arguments for the executable : " << argv[0] << endl;
-    cout << "Usage : >" << argv[0] << " in_image_file_name out_image_file_name"
-         << endl;
+    cout << "Usage : " << argv[0]
+         << " in_image_file_name out_image_file_name [quantum_ns]" << endl;
     return 0;
   }
   Testbench tb("tb");
+  Filter filter("filter");
+#ifdef USE_BUS
   SimpleBus<1, 1> bus("bus");
   bus.set_clock_period(sc_time(CLOCK_PERIOD, SC_NS));
-  Filter filter("filter");
   tb.initiator.i_skt(bus.t_skt[0]);
-  bus.setDecode(0, SOBEL_MM_BASE, SOBEL_MM_BASE + SOBEL_MM_SIZE - 1);
+  bus.setDecode(0, MM_FILTER_MM_BASE, MM_FILTER_MM_BASE + MM_FILTER_MM_SIZE - 1);
   bus.i_skt[0](filter.t_skt);
+  tb.set_base_addr(MM_FILTER_MM_BASE);
+#else
+  tb.initiator.i_skt(filter.t_skt);
+#endif
+#ifdef QUANTUM_KEEPER
+  double quantum_ns = (argc == 4) ? atof(argv[3]) : 100000.0;
+  tb.initiator.set_quantum(sc_time(quantum_ns, SC_NS));
+  cout << "Global quantum == " << quantum_ns << " ns" << endl;
+#endif
 
-  tb.read_bmp(argv[1]);
+  if (tb.read_bmp(argv[1]) != 0) return 1;
+  auto t0 = chrono::steady_clock::now();
   sc_start();
-  std::cout << "Simulated time == " << sc_core::sc_time_stamp() << std::endl;
-  std::cout << "counter read == " << filter.counter_read << std::endl;
-  std::cout << "counter write == " << filter.counter_write << std::endl;
-
+  auto t1 = chrono::steady_clock::now();
+  cout << "Simulated time == " << sc_time_stamp() << endl;
+  cout << "Wall-clock time == "
+       << chrono::duration<double, milli>(t1 - t0).count() << " ms" << endl;
+  cout << "Filter read  transactions == " << filter.counter_read << endl;
+  cout << "Filter write transactions == " << filter.counter_write << endl;
   tb.write_bmp(argv[2]);
-
   return 0;
 }

@@ -1,3 +1,10 @@
-# sobel_tlm_p2p
+# mmfilter_tlm
 
-Sobel filter module with TLM P2P interfaces.
+見上層 README.md。
+
+```
+$ mkdir build && cd build
+$ cmake .. && make
+$ make run
+$ make check
+```

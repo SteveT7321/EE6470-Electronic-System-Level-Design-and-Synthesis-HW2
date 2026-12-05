@@ -1,3 +1,10 @@
-# sobel_tlm_bus
+# mmfilter_tlm_bus
 
-Sobel filter module connected with a TLM bus
+見上層 README.md。
+
+```
+$ mkdir build && cd build
+$ cmake .. && make
+$ make run
+$ make check
+```

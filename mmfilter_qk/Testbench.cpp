@@ -26,8 +26,8 @@ unsigned char header[54] = {
 };
 
 Testbench::Testbench(sc_module_name n)
-    : sc_module(n), initiator("initiator"), output_rgb_raw_data_offset(54) {
-  SC_THREAD(do_sobel);
+    : sc_module(n), initiator("initiator"), output_rgb_raw_data_offset(54), base_addr(0) {
+  SC_THREAD(do_filter);
 }
 
 int Testbench::read_bmp(string infile_name) {
@@ -118,99 +118,48 @@ int Testbench::write_bmp(string outfile_name) {
   return 0;
 }
 
-void Testbench::do_sobel() {
-  int x, y, v, u;        // for loop counter
-  unsigned char R, G, B, flag; // color of R, G, B
-  int adjustX, adjustY, xBound, yBound;
+void Testbench::do_filter() {
+  const int bound = WIN / 2; // 2: the filter needs a 5x5 window
+  const sc_time cycle(CLOCK_PERIOD, SC_NS);
   word data;
-  unsigned char mask[4];
-  //wait(5 * CLOCK_PERIOD, SC_NS);
-  for (y = 0; y != height; ++y) {
-    for (x = 0; x != width; ++x) {
-      adjustX = (MASK_X % 2) ? 1 : 0; // 1
-      adjustY = (MASK_Y % 2) ? 1 : 0; // 1
-      xBound = MASK_X / 2;            // 1
-      yBound = MASK_Y / 2;            // 1
-      if (x==0){
-        // flag 要設定成true
-        flag = 1;
-        for (v = -yBound; v != yBound + adjustY; ++v) {   //-1, 0, 1
-          for (u = -xBound; u != xBound + adjustX; ++u) { //-1, 0, 1
-            if (x + u >= 0 && x + u < width && y + v >= 0 && y + v < height) {
-              R = *(source_bitmap +
-                    bytes_per_pixel * (width * (y + v) + (x + u)) + 2);
-              G = *(source_bitmap +
-                    bytes_per_pixel * (width * (y + v) + (x + u)) + 1);
-              B = *(source_bitmap +
-                    bytes_per_pixel * (width * (y + v) + (x + u)) + 0);
-            } else {
-              R = 0;
-              G = 0;
-              B = 0;
-            }
-            data.uc[0] = R;
-            data.uc[1] = G;
-            data.uc[2] = B;
-            data.uc[3] = flag;
-            mask[0] = 0xff;
-            mask[1] = 0xff;
-            mask[2] = 0xff;
-            mask[3] = 0xff;
-            initiator.write_to_socket(SOBEL_FILTER_R_ADDR, mask, data.uc, 4);
-            wait(1 * CLOCK_PERIOD, SC_NS);
+
+  for (int y = 0; y != height; ++y) {
+    for (int x = 0; x != width; ++x) {
+      // First pixel of a row: send the whole 5x5 window (flag = 1).
+      // Otherwise only the new right-most column (flag = 0).
+      const bool whole_window = (x == 0);
+      for (int v = -bound; v <= bound; ++v) {
+        for (int u = (whole_window ? -bound : bound); u <= bound; ++u) {
+          if (x + u >= 0 && x + u < width && y + v >= 0 && y + v < height) {
+            unsigned char *p =
+                source_bitmap + bytes_per_pixel * (width * (y + v) + (x + u));
+            data.uc[0] = p[2]; // R
+            data.uc[1] = p[1]; // G
+            data.uc[2] = p[0]; // B
+          } else {
+            data.uc[0] = data.uc[1] = data.uc[2] = 0;
           }
+          // the flag is only set on the first pixel of a new window
+          data.uc[3] = (whole_window && v == -bound && u == -bound) ? 1 : 0;
+          initiator.write_to_socket(base_addr + MM_FILTER_R_ADDR, data.uc, 4);
         }
       }
 
-      else {
-        // flag 要設定成false
-        flag = 0;
-        for (v = -yBound; v != yBound + adjustY; ++v) {   //-1, 0, 1
-          for (u = xBound; u != xBound + adjustX; ++u) { //-1, 0, 1
-            if (x + u >= 0 && x + u < width && y + v >= 0 && y + v < height) {
-              R = *(source_bitmap +
-                    bytes_per_pixel * (width * (y + v) + (x + u)) + 2);
-              G = *(source_bitmap +
-                    bytes_per_pixel * (width * (y + v) + (x + u)) + 1);
-              B = *(source_bitmap +
-                    bytes_per_pixel * (width * (y + v) + (x + u)) + 0);
-            } else {
-              R = 0;
-              G = 0;
-              B = 0;
-            }
-            data.uc[0] = R;
-            data.uc[1] = G;
-            data.uc[2] = B;
-            data.uc[3] = flag;
-            mask[0] = 0xff;
-            mask[1] = 0xff;
-            mask[2] = 0xff;
-            mask[3] = 0xff;
-            initiator.write_to_socket(SOBEL_FILTER_R_ADDR, mask, data.uc, 4);
-            wait(1 * CLOCK_PERIOD, SC_NS);
-          }
-        }
+      // Poll the status register until the result is ready
+      while (true) {
+        initiator.read_from_socket(base_addr + MM_FILTER_CHECK_ADDR, data.uc, 4);
+        if (data.uint > 0) break;
+        initiator.sync();     // not ready: let the filter catch up
+        initiator.consume(cycle);
       }
+      initiator.read_from_socket(base_addr + MM_FILTER_RESULT_ADDR, data.uc, 4);
 
-      bool done=false;
-      int output_num=0;
-      while(!done){
-        initiator.read_from_socket(SOBEL_FILTER_CHECK_ADDR, mask, data.uc, 4);
-        output_num = data.sint;
-        if(output_num>0) done=true;
-      }
-
-      wait(10 * CLOCK_PERIOD, SC_NS);
-      initiator.read_from_socket(SOBEL_FILTER_RESULT_ADDR, mask, data.uc, 4);
-
-
-      *(target_bitmap + bytes_per_pixel * (width * y + x) + 2) = data.uc[0];
-      *(target_bitmap + bytes_per_pixel * (width * y + x) + 1) = data.uc[1];
-      *(target_bitmap + bytes_per_pixel * (width * y + x) + 0) = data.uc[2];
-      //debug
-      //cout << "Now at " << sc_time_stamp() << endl; //print current sc_time
+      unsigned char *q = target_bitmap + bytes_per_pixel * (width * y + x);
+      q[2] = data.uc[0];
+      q[1] = data.uc[1];
+      q[0] = data.uc[2];
     }
   }
+  initiator.sync();
   sc_stop();
 }

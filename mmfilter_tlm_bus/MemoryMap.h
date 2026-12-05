@@ -3,11 +3,11 @@
 #include <systemc>
 using Addr = sc_dt::uint64;
 
-// Sobel filter Memory Map
-// Used between SimpleBus & SobelFilter
-const int SOBEL_MM_BASE = 0x90000000;
-const int SOBEL_MM_SIZE = 0x0000000C;
-const int SOBEL_MM_MASK = 0x0000000F;
+// Median-mean filter memory map
+// Used between SimpleBus & Filter (Addr = 64-bit unsigned, so no sign extension)
+const Addr MM_FILTER_MM_BASE = 0x90000000;
+const Addr MM_FILTER_MM_SIZE = 0x0000000C;
+const Addr MM_FILTER_MM_MASK = 0x0000000F;
 
 class icmPortMapping {
 private:

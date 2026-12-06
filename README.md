@@ -12,28 +12,42 @@
 
 與 HW1 相同：每個通道先做 3×3 median，再對 3×3 個 median 做加權平均（mask `[[1,1,1],[1,2,1],[1,1,1]]`／10），影像外補 0。一個輸出像素依賴 5×5 輸入視窗。Filter 內部沿用 HW1 的 data buffer：每列第一個像素收 25 個像素，其餘只收新的一行 5 個像素。
 
-## 2023 年版本的問題
+## 2023 年版本的問題與修正
 
-### 1. Mean filter 沒有作用
+| # | 問題 | 會讓結果算錯？ | 狀態 |
+|---|---|---|---|
+| 1 | Mean filter 沒有作用（從 HW1 沿用） | **會**：三個版本的輸出都只有 median | 已修正 |
+| 2 | Bus 版基底位址宣告成 `int` | 在 Linux 上不會；換到 Windows 會位址解碼失敗 | 已修正 |
+| 3 | 三個版本的程式碼各自分岔 | 不會，只是難維護 | 已整理 |
 
-與 HW1 相同：只算出一個 median，再乘 9 個權重除以 10，結果永遠等於 median 本身，詳見 HW1 README。HW1 data buffer 版的 `k++` 索引錯誤，在 2023 年的 HW2 已經寫成 `k = k + 1`，這裡沒有這個問題。修正後改用 5×5 視窗、對 9 個 median 取加權平均。
+HW2 本身要練習的部分，也就是 TLM socket、quantum keeper、SimpleBus 的連接，在 2023 年就是能動的：三個版本在 Ubuntu 上都正常跑完，quantum keeper 版的 simulated time（13,906,724 ns）也跟沒有 quantum keeper 的版本（13,927,424 ns）不同，代表它有作用。真正讓結果算錯的只有第 1 點的濾波演算法。下面的「實測」都是把 2023 年的程式碼（commit `ab78c3b`）在 Ubuntu 20.04 上實際編譯執行得到的。
 
-### 2. Bus 版的基底位址宣告成 `int`
+### 1. Mean filter 沒有作用（bug）
+
+與 HW1 相同：只算出一個 median，再乘 9 個權重除以 10，結果永遠等於 median 本身，詳見 HW1 README。
+
+實測：三個版本處理 house_noise.bmp 的輸出，都與純 3×3 median **完全相同**；與正確結果相比，48.4% 的 RGB 值不同，最大差 82。
+
+HW1 data buffer 版還有一個 `k++` 索引錯誤，HW2 的 filter 也用了 data buffer，但這裡已經寫成 `flattened_r[k] = …; … k = k + 1;`，**沒有那個 bug**，所以 median 是對的。
+
+修正：改用 5×5 視窗、對 9 個 median 取加權平均，與 HW1 相同。
+
+### 2. Bus 版的基底位址宣告成 `int`（只在 Windows 出錯）
 
 ```cpp
 const int SOBEL_MM_BASE = 0x90000000;   // 超過 int 上限，實際值是 -1879048192
 ```
 
-這個負數在兩個地方被轉成較寬的型別，兩邊的結果不一定相同：
+這個負數在兩個地方被轉成較寬的型別：
 
 - 匯流排設定位址範圍時，轉成 `Addr`（64 位元）：符號延伸成 `0xFFFFFFFF90000000`。
 - Testbench 送交易時，轉成 `unsigned long`：
-  - 64 位元 Linux 的 `unsigned long` 是 64 位元，同樣得到 `0xFFFFFFFF90000000`，跟匯流排一致，所以**在 Linux 上剛好能動**。
+  - 64 位元 Linux 的 `unsigned long` 是 64 位元，同樣得到 `0xFFFFFFFF90000000`，跟匯流排一致。實測 2023 年的 bus 版在 Ubuntu 上正常跑完。
   - Windows 的 `unsigned long` 只有 32 位元，得到 `0x90000000`，跟匯流排的範圍對不上，位址解碼失敗。
 
-修正後 memory map 一律用 `Addr`（64 位元無號）定義，在兩種平台上都一致。名稱也從課程範例沿用的 `SOBEL_*` 改成 `MM_FILTER_*`。
+修正：memory map 一律用 `Addr`（64 位元無號）定義。名稱也從課程範例沿用的 `SOBEL_*` 改成 `MM_FILTER_*`。
 
-### 3. 三個版本的程式碼各自分岔
+### 3. 三個版本的程式碼各自分岔（整理）
 
 舊版 `mmfilter_tlm` 和 `mmfilter_qk` 的 filter、testbench、main 完全相同，`mmfilter_tlm_bus` 則是另一份分開修改的版本。修正後三個目錄的這些檔案內容完全一樣，差別只在 `CMakeLists.txt` 的編譯旗標 `QUANTUM_KEEPER`、`USE_BUS`，修一個 bug 不用改三個地方。
 
@@ -60,7 +74,7 @@ $ ./mmfilter ../house_noise.bmp out.bmp 1000   # (qk/bus) 第三個參數 = glob
 
 ## 驗證
 
-三個版本、兩張圖（512×512）的輸出都與 `reference/mm_reference.py` 的參考結果逐位元相同。
+三個版本、兩張圖（512×512）的輸出都與 `reference/mm_reference.py` 的參考結果逐位元相同。Windows 10（SystemC 2.3.4、MinGW GCC）和 Ubuntu 20.04（SystemC 2.3.3、GCC 9）上都實跑過。
 
 ## 結果
 

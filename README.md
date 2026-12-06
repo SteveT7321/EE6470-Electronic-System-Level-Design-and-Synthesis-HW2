@@ -12,7 +12,30 @@
 
 與 HW1 相同：每個通道先做 3×3 median，再對 3×3 個 median 做加權平均（mask `[[1,1,1],[1,2,1],[1,1,1]]`／10），影像外補 0。一個輸出像素依賴 5×5 輸入視窗。Filter 內部沿用 HW1 的 data buffer：每列第一個像素收 25 個像素，其餘只收新的一行 5 個像素。
 
-> 修正說明：舊版的 mean filter 沒有作用（同一個 median 乘 9 個權重再除 10，結果等於 median），而且 bus 版的 `const int SOBEL_MM_BASE = 0x90000000` 超出 int 範圍成為負數，轉成 64 位址時被符號延伸，在 `unsigned long` 為 32 位元的平台上會因位址對不上而 assert 失敗。本版改用 `Addr`（64 位元無號）定義 memory map。
+## 2023 年版本的問題
+
+### 1. Mean filter 沒有作用
+
+與 HW1 相同：只算出一個 median，再乘 9 個權重除以 10，結果永遠等於 median 本身，詳見 HW1 README。HW1 data buffer 版的 `k++` 索引錯誤，在 2023 年的 HW2 已經寫成 `k = k + 1`，這裡沒有這個問題。修正後改用 5×5 視窗、對 9 個 median 取加權平均。
+
+### 2. Bus 版的基底位址宣告成 `int`
+
+```cpp
+const int SOBEL_MM_BASE = 0x90000000;   // 超過 int 上限，實際值是 -1879048192
+```
+
+這個負數在兩個地方被轉成較寬的型別，兩邊的結果不一定相同：
+
+- 匯流排設定位址範圍時，轉成 `Addr`（64 位元）：符號延伸成 `0xFFFFFFFF90000000`。
+- Testbench 送交易時，轉成 `unsigned long`：
+  - 64 位元 Linux 的 `unsigned long` 是 64 位元，同樣得到 `0xFFFFFFFF90000000`，跟匯流排一致，所以**在 Linux 上剛好能動**。
+  - Windows 的 `unsigned long` 只有 32 位元，得到 `0x90000000`，跟匯流排的範圍對不上，位址解碼失敗。
+
+修正後 memory map 一律用 `Addr`（64 位元無號）定義，在兩種平台上都一致。名稱也從課程範例沿用的 `SOBEL_*` 改成 `MM_FILTER_*`。
+
+### 3. 三個版本的程式碼各自分岔
+
+舊版 `mmfilter_tlm` 和 `mmfilter_qk` 的 filter、testbench、main 完全相同，`mmfilter_tlm_bus` 則是另一份分開修改的版本。修正後三個目錄的這些檔案內容完全一樣，差別只在 `CMakeLists.txt` 的編譯旗標 `QUANTUM_KEEPER`、`USE_BUS`，修一個 bug 不用改三個地方。
 
 ## Filter 暫存器
 

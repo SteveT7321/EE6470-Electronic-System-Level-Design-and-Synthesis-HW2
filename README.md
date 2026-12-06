@@ -8,6 +8,13 @@
 
 三個目錄的 `Filter`、`Initiator`、`Testbench`、`main.cpp` 是同一份程式，差別只在 `CMakeLists.txt` 的編譯旗標：`QUANTUM_KEEPER`、`USE_BUS`。
 
+## 結果圖
+
+三個版本（`mmfilter_tlm`、`mmfilter_qk`、`mmfilter_tlm_bus`）的輸出完全相同，都與 `reference/mm_reference.py` 逐位元一致（2026-12-06 在 Ubuntu 20.04 重跑）。左：輸入（有椒鹽雜訊）；右：輸出；下排是紅框放大。白點被 median 去掉，mean 讓畫面稍微平滑；邊緣一圈略暗是因為影像外補 0（題目定義，參考模型也一樣）。
+
+![house](images/house.png)
+![cameraman](images/cameraman.png)
+
 ## 演算法
 
 與 HW1 相同：每個通道先做 3×3 median，再對 3×3 個 median 做加權平均（mask `[[1,1,1],[1,2,1],[1,1,1]]`／10），影像外補 0。一個輸出像素依賴 5×5 輸入視窗。Filter 內部沿用 HW1 的 data buffer：每列第一個像素收 25 個像素，其餘只收新的一行 5 個像素。
